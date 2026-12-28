@@ -1577,19 +1577,19 @@ useful commands:
 : origami-toggle-node
 
 * AI coding
-** claude code
+** +claude code+
 
 #+begin_src emacs-lisp
-  (use-package claude-code
-    :straight (:type git :host github :repo "stevemolitor/claude-code.el" :branch "main" :depth 1
-                     :files ("*.el" (:exclude "images/*")))
-    :bind-keymap
-    ("C-c c" . claude-code-command-map) ;; or your preferred key
-    ;; Optionally define a repeat map so that "M" will cycle thru Claude auto-accept/plan/confirm modes after invoking claude-code-cycle-mode / C-c M.
-    :bind
-    (:repeat-map my-claude-code-map ("M" . claude-code-cycle-mode))
-    :config
-    (claude-code-mode))
+  ;; (use-package claude-code
+  ;;   :straight (:type git :host github :repo "stevemolitor/claude-code.el" :branch "main" :depth 1
+  ;;                    :files ("*.el" (:exclude "images/*")))
+  ;;   :bind-keymap
+  ;;   ("C-c c" . claude-code-command-map) ;; or your preferred key
+  ;;   ;; Optionally define a repeat map so that "M" will cycle thru Claude auto-accept/plan/confirm modes after invoking claude-code-cycle-mode / C-c M.
+  ;;   :bind
+  ;;   (:repeat-map my-claude-code-map ("M" . claude-code-cycle-mode))
+  ;;   :config
+  ;;   (claude-code-mode))
 #+end_src
 
 #+RESULTS:
@@ -2018,6 +2018,10 @@ and =C-c a q= (=my/agent-shell-ask-inline=) asks pi about the line in context.
       ;; Preview and export HTML has no CSS otherwise, so wide images overflow the page.
       :config (setq markdown-xhtml-header-content
                     "<style>body{max-width:700px;margin:auto;font-family:Georgia,serif}img{max-width:100%}</style>"))
+
+    ;; Live preview (C-c C-c l) renders in eww, which ignores CSS: use the default monospace font and a readable line width.
+    (setq shr-use-fonts nil
+          shr-max-width 90)
 
 
   #+end_src
@@ -3635,6 +3639,19 @@ git config --global core.excludesfile ~/.gitignore
 #+end_src
 
 #+RESULTS:
+* shadowing (sentence-by-sentence)
+
+Local package; needs =brew install mpv sox yt-dlp=.
+=M-x shadow-listen= to read the transcript while listening, =M-x shadow-practice= to shadow.
+Both prompt for a downloaded video or a YouTube URL.
+
+#+begin_src emacs-lisp
+  (use-package shadow
+    :if (file-directory-p "~/code/sentence-by-sentence-shadowing")
+    :load-path "~/code/sentence-by-sentence-shadowing"
+    :commands (shadow-listen shadow-practice shadow-daily shadow-review shadow-daily-log shadow-listen-recommended shadow-phrases))
+#+end_src
+
 * final
 ** turn off electric-pair-mode
 

@@ -51,3 +51,6 @@ cambri.el
 lyrics.el
 add-song.el
 **/.claude/settings.local.json
+
+# agent-shell session state
+agent-shell/
