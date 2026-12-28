@@ -1744,6 +1744,25 @@ useful commands:
          :inherit-env t))
 #+end_src
 
+* code-review
+
+Inline git change markers inside real source files for reviewing AI edits:
+=C-c r n= / =C-c r p= jump between changed hunks, =C-c r d= previews the hunk diff,
+and =C-c a q= (=my/agent-shell-ask-inline=) asks pi about the line in context.
+
+#+begin_src emacs-lisp :results none
+  (use-package diff-hl
+    :ensure t
+    :demand t
+    :bind (("C-c r n" . diff-hl-next-hunk)
+           ("C-c r p" . diff-hl-previous-hunk)
+           ("C-c r d" . diff-hl-show-hunk))
+    :config
+    ;; Update markers live while editing (otherwise only on save).
+    (diff-hl-flydiff-mode 1)
+    (global-diff-hl-mode 1))
+#+end_src
+
 * yasnippet
 *** preparation
 
