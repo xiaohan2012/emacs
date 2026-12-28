@@ -1604,6 +1604,146 @@ useful commands:
 #+RESULTS:
 : t
 
+** agent-shell
+
+#+begin_src emacs-lisp :results none
+  ;; Ensure GUI Emacs can find pi-acp and pi-acp can find pi.
+  (dolist (dir (list (expand-file-name "~/.pi/agent/bin")
+                     (expand-file-name "~/.nvm/versions/node/v24.14.0/bin")))
+    (add-to-list 'exec-path dir)
+    (setenv "PATH" (concat dir path-separator (getenv "PATH"))))
+
+  (use-package agent-shell
+    :ensure t
+    :config
+    ;; Don't auto-scroll to bottom while streaming; press M-> to jump down manually.
+    (setq shell-maker-inhibit-auto-scroll t)
+
+    ;; Inline "ask about region/line" via bottom minibuffer -> existing shell, no focus switch.
+    ;; Also splits the window to show the pi shell first if it isn't currently visible.
+    (defun my/agent-shell-ask-inline (&optional prompt)
+      "Ask pi about the selected region via a bottom minibuffer prompt.
+  Context is placed below point; type your question above it and press RET.
+  If this project's agent-shell isn't visible in a window on the current
+  frame, split the selected window and display it there. Always keeps focus
+  in your current buffer."
+      (interactive)
+      (let* ((shell (or (agent-shell--shell-buffer :no-error t :no-create t)
+                        (user-error "No agent-shell open for this project; run M-x agent-shell first")))
+             (cwd (with-current-buffer shell (agent-shell-cwd))))
+        ;; Minimal reference only: selection line range, or current line when nothing selected.
+        (let* ((has-region (use-region-p))
+               (beg (if has-region (region-beginning) (line-beginning-position)))
+               (end (if has-region (region-end) (point)))
+               (l1 (line-number-at-pos beg))
+               (l2 (save-excursion
+                     (goto-char end)
+                     (when (and has-region (bolp) (> end beg))
+                       (backward-char))
+                     (line-number-at-pos)))
+               (f (buffer-file-name))
+               (rel (if (and f cwd (file-in-directory-p f cwd))
+                        (file-relative-name f cwd)
+                      f))
+               (ref (cond ((and rel (not (string-empty-p rel)))
+                           (if (= l1 l2)
+                               (format "%s:%d" rel l1)
+                             (format "%s:%d-%d" rel l1 l2)))
+                          (t (format "lines %d-%d" l1 l2))))
+               (minibuffer-allow-text-properties t)
+               (input (progn
+                        (deactivate-mark)
+                        (read-from-minibuffer
+                         "Ask pi (RET to send): "
+                         (if ref (cons (concat "\n\n" ref) 1) nil)
+                         agent-shell-quick-prompt-map))))
+          (when (string-empty-p (string-trim (or input "")))
+            (user-error "Nothing to send"))
+          ;; Open pi shell in a split ONLY after the prompt is submitted.
+          (unless (get-buffer-window shell)
+            (let ((w (split-window (selected-window) nil 'right)))
+              (set-window-buffer w shell)))
+          (agent-shell--insert-to-shell-buffer
+           :text input :submit t :no-focus t :shell-buffer shell))))
+
+    (global-set-key (kbd "C-c a q") #'my/agent-shell-ask-inline)
+
+    ;; Toggle agent-shell: hide visible ones, or prompt to choose and show a hidden one.
+    (defun my/agent-shell-toggle-select ()
+      "Toggle agent-shell window visibility.
+  When any agent-shell buffer is visible in the current frame, bury its window.
+  Otherwise prompt to pick from open agent-shell buffers and display it in a
+  side split (focusing it). Start one if none exist."
+      (interactive)
+      (let ((visible-wins
+             (seq-filter
+              (lambda (w)
+                (with-current-buffer (window-buffer w)
+                  (derived-mode-p 'agent-shell-mode)))
+              (window-list (selected-frame)))))
+        (if visible-wins
+            (dolist (w visible-wins)
+              (when (window-live-p w)
+                (if (> (count-windows (window-frame w)) 1)
+                    (delete-window w)
+                  ;; Sole window on the frame can't be deleted; just bury shell.
+                  (with-selected-window w (bury-buffer)))))
+          (let* ((buffers (agent-shell-buffers))
+                 (shell (cond ((null buffers) (call-interactively #'agent-shell))
+                              ((= (length buffers) 1) (car buffers))
+                              (t (agent-shell--read-shell-buffer
+                                  :prompt "Show agent-shell: " :buffers buffers)))))
+            (unless (buffer-live-p shell)
+              (user-error "No agent shell selected"))
+            (let ((w (split-window (selected-window) nil 'right)))
+              (set-window-buffer w shell)
+              (select-window w))))))
+
+    (global-set-key (kbd "C-c a t") #'my/agent-shell-toggle-select)
+
+    ;; Send (or draft) a text message to a chosen agent-shell in the background.
+    (defun my/agent-shell-send-to (&optional draft-only)
+      "Prompt for a message and submit it to an agent-shell buffer.
+  Skips the shell picker when only one shell exists. Keeps focus in your current
+  window. With \\[universal-argument] prefix argument DRAFT-ONLY, only insert into
+  the target prompt draft without submitting."
+      (interactive "P")
+      (let* ((buffers (agent-shell-buffers))
+             (shell (cond ((null buffers)
+                           (user-error "No agent-shell open; start one with C-c a t first"))
+                          ((= (length buffers) 1) (car buffers))
+                          (t (agent-shell--read-shell-buffer
+                              :prompt "Send message to shell: " :buffers buffers))))
+             (msg (read-from-minibuffer
+                   (if draft-only "Draft message (RET for draft): " "Send message (RET to send): "))))
+        (when (string-empty-p (string-trim (or msg "")))
+          (user-error "Empty message"))
+        (agent-shell-insert :text msg :submit (not draft-only) :no-focus t :shell-buffer shell)
+        (message "Sent to %s" (buffer-name shell))))
+
+    (global-set-key (kbd "C-c a s") #'my/agent-shell-send-to))
+
+  (setq agent-shell-anthropic-claude-environment
+        (agent-shell-make-environment-variables
+         :load-env "~/.env"))
+
+  ;; Pass keys from ~/.env and inherit PATH/HOME for pi-acp and its pi child.
+  (setq agent-shell-pi-environment
+        (agent-shell-make-environment-variables
+         :load-env "~/.env"
+         :inherit-env t))
+
+  (setq agent-shell-anthropic-claude-environment
+        (agent-shell-make-environment-variables
+         :load-env "~/.env"))
+
+  ;; Pass keys from ~/.env and inherit PATH/HOME for pi-acp and its pi child.
+  (setq agent-shell-pi-environment
+        (agent-shell-make-environment-variables
+         :load-env "~/.env"
+         :inherit-env t))
+#+end_src
+
 * yasnippet
 *** preparation
 
