@@ -1618,6 +1618,8 @@ useful commands:
     :config
     ;; Don't auto-scroll to bottom while streaming; press M-> to jump down manually.
     (setq shell-maker-inhibit-auto-scroll t)
+    ;; Brighter inline code in pi's rendered markdown (default inherits dim org-code gray).
+    (set-face-attribute 'agent-shell-markdown-inline-code nil :inherit nil :foreground "#66d9ef")
 
     ;; Inline "ask about region/line" via bottom minibuffer -> existing shell, no focus switch.
     ;; Also splits the window to show the pi shell first if it isn't currently visible.
@@ -1847,6 +1849,355 @@ Prettify background-task notifications inline: replace raw
     (my-agent-shell/prettify-bg-notifications))
 
   (add-hook 'agent-shell-mode-hook #'my-agent-shell/bg-notif--setup-buffer)
+#+end_src
+
+** agent-shell annotations
+
+Stage PR-style inline review comments across files or buffers, then send them
+as one batch to pi.  Highlighted lines track edits via overlays.
+
+| Key     | Command                  | Purpose                                             |
+|---------+--------------------------+-----------------------------------------------------|
+| C-c a m | my-agent-shell/annotate              | Add or edit comment on selection/current line       |
+| C-c a l | my-agent-shell/annotate-list         | Open list to visit / edit (e) / delete (d) / send   |
+| C-c a r | my-agent-shell/annotate-submit       | Send batch to pi (C-u: current buffer only)         |
+| C-c a k | my-agent-shell/annotate-remove       | Remove annotation at point                          |
+
+#+begin_src emacs-lisp :results none
+  ;; Ephemeral PR-style annotations: stage comments inline, then send as one batch to pi.
+  (defvar my-agent-shell/annotate-submit-instructions
+    "Here are my review comments. Please read and respond to each item in order (answer questions and discuss points, referencing item numbers). This is review discussion — do not modify files unless I explicitly ask.\n\n"
+    "Instruction header prepended to a submitted review batch.")
+
+  (defface my-agent-shell/annotate-line-face
+    '((t :background "#3d3726" :extend t))
+    "Background face for lines that have a pending annotation.")
+
+  (defface my-agent-shell/annotate-preview-face
+    '((t :inherit font-lock-comment-face :slant italic))
+    "Face for inline end-of-line annotation previews.")
+
+  (defvar my-agent-shell/annotate--items nil
+    "List of plists (:overlay OV :comment STRING).")
+
+  (defvar my-agent-shell/annotate--show-previews t
+    "Non-nil to show end-of-line inline comment previews.")
+
+  (defconst my-agent-shell/annotate-list-buffer-name "*Review Comments*")
+
+  (defun my-agent-shell/annotate--live-items ()
+    "Return pending annotations, pruning overlays whose buffer was killed."
+    (setq my-agent-shell/annotate--items
+          (seq-filter (lambda (it)
+                        (let ((ov (plist-get it :overlay)))
+                          (and (overlayp ov) (overlay-buffer ov))))
+                      my-agent-shell/annotate--items)))
+
+  (defun my-agent-shell/annotate--render (ov comment)
+    "Apply highlight and preview properties to annotation overlay OV."
+    (overlay-put ov 'face 'my-agent-shell/annotate-line-face)
+    (overlay-put ov 'priority 50)
+    (overlay-put ov 'help-echo comment)
+    (overlay-put ov 'after-string
+                 (when my-agent-shell/annotate--show-previews
+                   (propertize
+                    (concat "  💬 " (truncate-string-to-width
+                                     (replace-regexp-in-string "\n" " " comment) 60 nil nil t))
+                    'face 'my-agent-shell/annotate-preview-face))))
+
+  (defun my-agent-shell/annotate--line-span (beg end)
+    "Return (BOL L1 END-POS L2) covering lines of BEG..END."
+    (let* ((b-bol (save-excursion (goto-char beg) (line-beginning-position)))
+           (l1 (line-number-at-pos b-bol))
+           (e-pos (save-excursion
+                    (goto-char end)
+                    (when (and (bolp) (> end beg)) (backward-char))
+                    (line-end-position)))
+           (l2 (line-number-at-pos e-pos)))
+      (list b-bol l1 e-pos l2)))
+
+  (defun my-agent-shell/annotate--item-lines (item)
+    (let ((ov (plist-get item :overlay)))
+      (with-current-buffer (overlay-buffer ov)
+        (cons (line-number-at-pos (overlay-start ov))
+              (line-number-at-pos (overlay-end ov))))))
+
+  (defun my-agent-shell/annotate--item-snippet (item)
+    (let ((ov (plist-get item :overlay)))
+      (with-current-buffer (overlay-buffer ov)
+        (let* ((txt (buffer-substring-no-properties
+                     (save-excursion (goto-char (overlay-start ov)) (line-beginning-position))
+                     (overlay-end ov)))
+               (all (split-string txt "\n"))
+               (head (seq-take all 3))
+               (parts (if (> (length all) 3) (append head (list "...")) head)))
+          (mapconcat (lambda (l) (concat "> " (string-trim-right l))) parts "\n")))))
+
+  (defun my-agent-shell/annotate--group-key (item)
+    (let ((buf (overlay-buffer (plist-get item :overlay))))
+      (with-current-buffer buf
+        (or (and buffer-file-name (abbreviate-file-name buffer-file-name))
+            (format "*%s*" (buffer-name buf))))))
+
+  (defun my-agent-shell/annotate--sorted-items (&optional items)
+    "Return ITEMS (default all live) sorted by file/buffer, then position."
+    (let ((lst (or items (my-agent-shell/annotate--live-items))))
+      (sort (copy-sequence lst)
+            (lambda (a b)
+              (let ((ka (my-agent-shell/annotate--group-key a))
+                    (kb (my-agent-shell/annotate--group-key b)))
+                (if (string= ka kb)
+                    (< (overlay-start (plist-get a :overlay))
+                       (overlay-start (plist-get b :overlay)))
+                  (string-lessp ka kb)))))))
+
+  (defun my-agent-shell/annotate--ref-label (item cwd)
+    (let* ((ov (plist-get item :overlay))
+           (buf (overlay-buffer ov)))
+      (with-current-buffer buf
+        (let* ((lines (my-agent-shell/annotate--item-lines item))
+               (l1 (car lines)) (l2 (cdr lines))
+               (range (if (= l1 l2) (number-to-string l1) (format "%d-%d" l1 l2)))
+               (f buffer-file-name))
+          (if f
+              (let ((rel (if (and cwd (file-in-directory-p f cwd))
+                             (file-relative-name f cwd) (abbreviate-file-name f))))
+                (format "`%s:%s`" rel range))
+            (format "`<%s>:%s`" (buffer-name buf) range))))))
+
+  (defun my-agent-shell/annotate--at-pos (pos)
+    (seq-find (lambda (it)
+                (let ((ov (plist-get it :overlay)))
+                  (and (eq (overlay-buffer ov) (current-buffer))
+                       (<= (overlay-start ov) pos) (>= (overlay-end ov) pos))))
+              (my-agent-shell/annotate--live-items)))
+
+  (defun my-agent-shell/annotate--delete-item (item)
+    (delete-overlay (plist-get item :overlay))
+    (setq my-agent-shell/annotate--items (delq item my-agent-shell/annotate--items)))
+
+  (defun my-agent-shell/annotate (&optional pos)
+    "Add an annotation on selected lines (or current line), or edit existing at point."
+    (interactive)
+    (let* ((existing (my-agent-shell/annotate--at-pos (or pos (point))))
+           (old-comment (and existing (plist-get existing :comment)))
+           (input (read-from-minibuffer
+                   (if existing
+                       "Edit annotation (empty to delete, RET to save): "
+                     "Annotate (RET to add): ")
+                   (when old-comment (cons old-comment (length old-comment))))))
+      (cond
+       ((and existing (string-blank-p (string-trim (or input ""))))
+        (my-agent-shell/annotate--delete-item existing)
+        (my-agent-shell/annotate--refresh-list-if-live)
+        (message "Annotation deleted (%d pending)" (length (my-agent-shell/annotate--live-items))))
+       ((string-blank-p (string-trim (or input "")))
+        (user-error "Empty comment — nothing added"))
+       (existing
+        (plist-put existing :comment input)
+        (my-agent-shell/annotate--render (plist-get existing :overlay) input)
+        (my-agent-shell/annotate--refresh-list-if-live)
+        (message "Annotation updated (%d pending)" (length (my-agent-shell/annotate--live-items))))
+       (t
+        (let* ((use-r (use-region-p))
+               (beg (if use-r (region-beginning) (line-beginning-position)))
+               (end (if use-r (region-end) (point)))
+               (span (my-agent-shell/annotate--line-span beg end))
+               (ov (make-overlay (nth 0 span) (nth 2 span) nil t)))
+          (deactivate-mark)
+          (my-agent-shell/annotate--render ov input)
+          (push (list :overlay ov :comment input) my-agent-shell/annotate--items)
+          (my-agent-shell/annotate--refresh-list-if-live)
+          (message "Annotation added (%d pending)" (length (my-agent-shell/annotate--live-items))))))))
+
+  (defun my-agent-shell/annotate-remove ()
+    "Delete the pending annotation at point, if any."
+    (interactive)
+    (if-let ((item (my-agent-shell/annotate--at-pos (point))))
+        (progn (my-agent-shell/annotate--delete-item item)
+               (my-agent-shell/annotate--refresh-list-if-live)
+               (message "Annotation removed (%d pending)" (length (my-agent-shell/annotate--live-items))))
+      (user-error "No annotation at point")))
+
+  (defun my-agent-shell/annotate-toggle-previews ()
+    "Toggle inline end-of-line previews of annotations."
+    (interactive)
+    (setq my-agent-shell/annotate--show-previews (not my-agent-shell/annotate--show-previews))
+    (dolist (it (my-agent-shell/annotate--live-items))
+      (my-agent-shell/annotate--render (plist-get it :overlay) (plist-get it :comment)))
+    (message "Annotation previews %s" (if my-agent-shell/annotate--show-previews "shown" "hidden")))
+
+  (defun my-agent-shell/annotate--find-shell ()
+    (let ((cwd-dir (or (and my-agent-shell/annotate--items
+                           (buffer-local-value 'default-directory
+                                               (overlay-buffer (plist-get (car my-agent-shell/annotate--items) :overlay))))
+                      default-directory)))
+      (or (let ((default-directory cwd-dir))
+            (and (fboundp 'agent-shell--shell-buffer)
+                 (agent-shell--shell-buffer :no-error t :no-create t)))
+          (let ((bs (and (fboundp 'agent-shell-buffers) (agent-shell-buffers))))
+            (cond ((= (length bs) 1) (car bs))
+                  (bs (agent-shell--read-shell-buffer
+                       :prompt "Send review to agent-shell: " :buffers bs)))))))
+
+  (defun my-agent-shell/annotate-submit (&optional current-only)
+    "Send all pending annotations as one batch to agent-shell.
+  With C-u prefix CURRENT-ONLY, send only current buffer's annotations.
+  Draft overlays are only cleared after the send succeeds."
+    (interactive "P")
+    (let* ((all (my-agent-shell/annotate--live-items))
+           (items (if (and current-only (not (string= (buffer-name) my-agent-shell/annotate-list-buffer-name)))
+                     (seq-filter (lambda (it)
+                                   (eq (overlay-buffer (plist-get it :overlay)) (current-buffer)))
+                                 all)
+                   all)))
+      (when (null items)
+        (user-error "No pending annotations to submit"))
+      (let* ((items (my-agent-shell/annotate--sorted-items items))
+             (shell (my-agent-shell/annotate--find-shell)))
+        (unless shell (user-error "No agent-shell open; start one with C-c a t first"))
+        (let* ((cwd (with-current-buffer shell (agent-shell-cwd)))
+               (groups '()))
+          (dolist (it items)
+            (let* ((key (my-agent-shell/annotate--group-key it))
+                   (cell (assoc key groups)))
+              (if cell (setcdr cell (append (cdr cell) (list it)))
+                (push (cons key (list it)) groups))))
+          (setq groups (sort groups (lambda (a b) (string-lessp (car a) (car b)))))
+          (let ((body my-agent-shell/annotate-submit-instructions)
+                (num 0))
+            (dolist (g groups)
+              (setq body (concat body (format "## `%s`\n\n" (car g))))
+              (dolist (it (cdr g))
+                (setq num (1+ num))
+                (setq body (concat body
+                                   (format "%d. %s\n   %s\n\n   My comment: %s\n\n"
+                                           num
+                                           (my-agent-shell/annotate--ref-label it cwd)
+                                           (replace-regexp-in-string "\n" "\n   " (my-agent-shell/annotate--item-snippet it))
+                                           (plist-get it :comment))))))
+            ;; Only open a right split if the shell is not already visible.
+            (unless (get-buffer-window shell)
+              (let ((w (split-window (selected-window) nil 'right)))
+                (set-window-buffer w shell)))
+            ;; If busy/error, agent-shell-insert signals and overlays stay untouched.
+            (agent-shell-insert :text body :submit t :no-focus t :shell-buffer shell)
+            (dolist (it items) (my-agent-shell/annotate--delete-item it))
+            (my-agent-shell/annotate--refresh-list-if-live)
+            (message "Sent %d review annotation(s) to pi" num))))))
+
+  ;; --- Review list buffer ---
+  (defvar my-agent-shell/annotate-list-mode-map
+    (let ((map (make-sparse-keymap)))
+      (set-keymap-parent map special-mode-map)
+      (define-key map (kbd "RET") #'my-agent-shell/annotate-list-visit)
+    (define-key map [mouse-1] #'my-agent-shell/annotate-list-mouse-visit)
+    (define-key map [double-mouse-1] #'my-agent-shell/annotate-list-mouse-visit)
+      (define-key map "e" #'my-agent-shell/annotate-list-edit)
+      (define-key map "d" #'my-agent-shell/annotate-list-delete)
+      (define-key map "k" #'my-agent-shell/annotate-list-delete)
+      (define-key map "g" #'my-agent-shell/annotate-list-refresh)
+      (define-key map "s" #'my-agent-shell/annotate-submit)
+      (define-key map "q" #'quit-window)
+      map))
+
+  (define-derived-mode my-agent-shell/annotate-list-mode special-mode "Review-Annot"
+    "Mode for reviewing staged annotations before sending.")
+
+  (defun my-agent-shell/annotate-list--render ()
+    (let ((inhibit-read-only t)
+          (items (my-agent-shell/annotate--sorted-items)))
+      (erase-buffer)
+      (insert (propertize
+               (format "Pending annotations (%d) — RET:visit  e:edit  d:delete  s:send  g:refresh  q:quit\n\n"
+                       (length items))
+               'face 'bold))
+      (let ((i 0))
+        (dolist (it items)
+          (setq i (1+ i))
+          (let* ((ov (plist-get it :overlay))
+                 (label (string-replace "`" "" (my-agent-shell/annotate--ref-label it nil)))
+                 (comment (truncate-string-to-width
+                           (string-trim (replace-regexp-in-string "\n" " " (plist-get it :comment)))
+                           90 nil nil t))
+                 (snippet-lines (split-string (my-agent-shell/annotate--item-snippet it) "\n"))
+                 (snippet-fmt (mapconcat
+                               (lambda (l)
+                                 (concat "       " (truncate-string-to-width l 105 nil nil t)))
+                               snippet-lines "\n")))
+            (insert (propertize (format "%2d. %s  —  %s\n" i label comment)
+                                'my-ann-ov ov 'mouse-face 'highlight))
+            (insert (propertize (concat snippet-fmt "\n\n") 'my-ann-ov ov)))))
+      (setq truncate-lines t)
+      (goto-char (point-min))))
+
+  (defun my-agent-shell/annotate-list--item-at-point ()
+    (let ((ov (get-text-property (line-beginning-position) 'my-ann-ov)))
+      (and ov (seq-find (lambda (it) (eq (plist-get it :overlay) ov))
+                        (my-agent-shell/annotate--live-items)))))
+
+  (defun my-agent-shell/annotate-list-visit ()
+    "Jump to the annotated text in another window (C-x o returns to the list)."
+    (interactive)
+    (let* ((it (or (my-agent-shell/annotate-list--item-at-point)
+                   (user-error "No annotation on this line")))
+           (ov (plist-get it :overlay)))
+      (push-mark nil t)
+      (switch-to-buffer-other-window (overlay-buffer ov))
+      (goto-char (overlay-start ov))
+      (recenter)))
+
+  (defun my-agent-shell/annotate-list-mouse-visit (event)
+    "Mouse-click an annotation item to visit its source."
+    (interactive "e")
+    (mouse-set-point event)
+    (my-agent-shell/annotate-list-visit))
+
+  (defun my-agent-shell/annotate-list-edit ()
+    "Edit the annotation on the current list line."
+    (interactive)
+    (let* ((it (or (my-agent-shell/annotate-list--item-at-point)
+                   (user-error "No annotation on this line")))
+           (ov (plist-get it :overlay)))
+      (with-current-buffer (overlay-buffer ov)
+        (save-excursion
+          (goto-char (overlay-start ov))
+          (my-agent-shell/annotate (overlay-start ov))))
+      (my-agent-shell/annotate--refresh-list-if-live)))
+
+  (defun my-agent-shell/annotate-list-delete ()
+    "Delete the annotation on the current list line."
+    (interactive)
+    (let ((it (or (my-agent-shell/annotate-list--item-at-point)
+                  (user-error "No annotation on this line")))
+          (pos (point)))
+      (my-agent-shell/annotate--delete-item it)
+      (my-agent-shell/annotate-list--render)
+      (goto-char (min pos (point-max)))))
+
+  (defun my-agent-shell/annotate-list-refresh ()
+    "Refresh the review list buffer."
+    (interactive)
+    (my-agent-shell/annotate-list--render))
+
+  (defun my-agent-shell/annotate--refresh-list-if-live ()
+    (let ((b (get-buffer my-agent-shell/annotate-list-buffer-name)))
+      (when (and b (buffer-live-p b))
+        (with-current-buffer b (my-agent-shell/annotate-list--render)))))
+
+  (defun my-agent-shell/annotate-list ()
+    "Show all pending annotations in a review list buffer."
+    (interactive)
+    (let ((b (get-buffer-create my-agent-shell/annotate-list-buffer-name)))
+      (with-current-buffer b
+        (my-agent-shell/annotate-list-mode)
+        (my-agent-shell/annotate-list--render))
+      (pop-to-buffer b)))
+
+  (global-set-key (kbd "C-c a m") #'my-agent-shell/annotate)
+  (global-set-key (kbd "C-c a l") #'my-agent-shell/annotate-list)
+  (global-set-key (kbd "C-c a r") #'my-agent-shell/annotate-submit)
+  (global-set-key (kbd "C-c a k") #'my-agent-shell/annotate-remove)
 #+end_src
 
 * code-review
