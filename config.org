@@ -1744,6 +1744,111 @@ useful commands:
          :inherit-env t))
 #+end_src
 
+Prettify background-task notifications inline: replace raw
+<background-task-notification> XML blocks visually with a clean
+=[bg status] name (id)= line via display overlays (buffer text stays unchanged).
+
+#+begin_src emacs-lisp :results none
+  ;; Prettify background-task notifications in agent-shell buffers (display overlays only).
+  (defface my/bg-notif-completed-face
+    '((t :foreground "#a6e22e"))
+    "Face for completed background-task notifications.")
+
+  (defface my/bg-notif-failed-face
+    '((t :foreground "#f92672"))
+    "Face for failed background-task notifications.")
+
+  (defface my/bg-notif-killed-face
+    '((t :foreground "#fd971f"))
+    "Face for killed/timed-out background-task notifications.")
+
+  (defface my/bg-notif-detail-face
+    '((t :inherit font-lock-comment-face))
+    "Face for dim detail lines of background-task notifications.")
+
+  (defvar-local my/bg-notif--timer nil)
+
+  (defun my/bg-notif--field (tag text)
+    "Extract TAG inner text from notification XML string TEXT, or nil."
+    (when (string-match (concat "<" tag ">\\(\\(?:.\\|\n\\)*?\\)</" tag ">") text)
+      (string-trim (match-string 1 text))))
+
+  (defun my/bg-notif--format (text)
+    "Build a clean multi-line display string (no trailing newline) for XML TEXT."
+    (let* ((status (or (my/bg-notif--field "status" text) "completed"))
+           (name (or (my/bg-notif--field "task-name" text) "background task"))
+           (id (or (my/bg-notif--field "task-id" text) ""))
+           (exit-code (my/bg-notif--field "exit-code" text))
+           (out (my/bg-notif--field "output-file" text))
+           (err (my/bg-notif--field "error" text))
+           (face (cond ((equal status "completed") 'my/bg-notif-completed-face)
+                       ((equal status "failed") 'my/bg-notif-failed-face)
+                       (t 'my/bg-notif-killed-face)))
+           (icon (cond ((equal status "completed") "✔")
+                       ((equal status "failed") "✗")
+                       (t "⚠")))
+           (exit-note (if (and exit-code (not (string= exit-code "0")))
+                          (format " · exit %s" exit-code) ""))
+           (head (concat icon " "
+                         (propertize (format "[bg %s]" status) 'face face)
+                         " "
+                         (propertize name 'face face)
+                         (propertize (concat " (" id ")" exit-note) 'face 'my/bg-notif-detail-face))))
+      (concat head
+              (when out (concat "\n" (propertize (concat "   Output: " out) 'face 'my/bg-notif-detail-face)))
+              (when err (concat "\n" (propertize err 'face 'my/bg-notif-failed-face))))))
+
+  (defun my/bg-notif--overlay-covering (s e)
+    "Return existing notification overlay covering S..E, or nil."
+    (seq-find (lambda (o)
+                (and (overlay-get o 'my-bg-notif)
+                     (<= (overlay-start o) s) (>= (overlay-end o) e)))
+              (overlays-at s)))
+
+  (defun my/agent-shell-prettify-bg-notifications ()
+    "Replace complete <background-task-notification> blocks visually with a summary."
+    (interactive)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "<background-task-notification>" nil t)
+        (let ((s (match-beginning 0)))
+          (when (re-search-forward "</background-task-notification>" nil t)
+            (let* ((e (match-end 0))
+                   (raw (buffer-substring-no-properties s e)))
+              ;; Require at least a task-id tag so we don't hide casual prose mentions
+              (when (and (string-match-p "<task-id>" raw)
+                         (not (my/bg-notif--overlay-covering s e)))
+                (let ((ov (make-overlay s e)))
+                  (overlay-put ov 'my-bg-notif t)
+                  (overlay-put ov 'display (my/bg-notif--format raw))))
+              (goto-char e)))))))
+
+  (defun my/bg-notif--timer-fire (buf)
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (my/agent-shell-prettify-bg-notifications))))
+
+  (defun my/bg-notif--schedule ()
+    (when my/bg-notif--timer
+      (cancel-timer my/bg-notif--timer))
+    (setq my/bg-notif--timer
+          (run-at-time 0.08 nil #'my/bg-notif--timer-fire (current-buffer))))
+
+  (defun my/bg-notif--after-change (&rest _args)
+    (my/bg-notif--schedule))
+
+  (defun my/bg-notif--kill-cleanup ()
+    (when my/bg-notif--timer (cancel-timer my/bg-notif--timer)))
+
+  (defun my/bg-notif--setup-buffer ()
+    "Enable notification prettifying in the current agent-shell buffer."
+    (add-hook 'after-change-functions #'my/bg-notif--after-change nil t)
+    (add-hook 'kill-buffer-hook #'my/bg-notif--kill-cleanup nil t)
+    (my/agent-shell-prettify-bg-notifications))
+
+  (add-hook 'agent-shell-mode-hook #'my/bg-notif--setup-buffer)
+#+end_src
+
 * code-review
 
 Inline git change markers inside real source files for reviewing AI edits:
