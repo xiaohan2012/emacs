@@ -2200,6 +2200,17 @@ as one batch to pi.  Highlighted lines track edits via overlays.
   (global-set-key (kbd "C-c a k") #'my-agent-shell/annotate-remove)
 #+end_src
 
+** my-agent-shell-review
+
+Module lives in separate file: =~/.emacs.d/lisp/my-agent-shell-review.el=.
+Edit that file directly (or run =M-x load-file= on it to reload instantly).
+
+#+begin_src emacs-lisp :results none
+  (eval-and-compile
+    (add-to-list 'load-path (expand-file-name "lisp" user-emacs-directory)))
+  (require 'my-agent-shell-review)
+#+end_src
+
 * code-review
 
 Inline git change markers inside real source files for reviewing AI edits:
