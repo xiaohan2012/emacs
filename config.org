@@ -4142,7 +4142,7 @@ Both prompt for a downloaded video or a YouTube URL.
            "* TODO %?\nSCHEDULED: %t")
           ("m" "杂物" entry (file+headline "~/docs/notes/chore.org" "杂物")
            "* TODO %?\nSCHEDULED: %t")
-          ("r" "研究" entry (file+headline "~/docs/notes/own-stuff.org" "研究")
+          ("p" "个人" entry (file+headline "~/docs/notes/own-stuff.org" "个人")
            "* TODO %?\nSCHEDULED: %t")))
 
   (global-set-key (kbd "C-c o c") #'org-capture)  
