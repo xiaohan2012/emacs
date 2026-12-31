@@ -4122,7 +4122,7 @@ Both prompt for a downloaded video or a YouTube URL.
 * agenda management and scheduling 
 ** org-agenda
 #+begin_src emacs-lisp
-  (setq org-agenda-files '("~/docs/notes/work.org" "~/docs/notes/home.org" "~/docs/notes/chore.org" "~/docs/notes/career.org")
+  (setq org-agenda-files '("~/docs/notes/work.org" "~/docs/notes/home.org" "~/docs/notes/chore.org" "~/docs/notes/own-stuff.org")
         org-agenda-span 'week
         org-agenda-skip-scheduled-if-done t)
 
@@ -4142,7 +4142,7 @@ Both prompt for a downloaded video or a YouTube URL.
            "* TODO %?\nSCHEDULED: %t")
           ("m" "杂物" entry (file+headline "~/docs/notes/chore.org" "杂物")
            "* TODO %?\nSCHEDULED: %t")
-          ("r" "研究" entry (file+headline "~/docs/notes/career.org" "研究")
+          ("r" "研究" entry (file+headline "~/docs/notes/own-stuff.org" "研究")
            "* TODO %?\nSCHEDULED: %t")))
 
   (global-set-key (kbd "C-c o c") #'org-capture)  
