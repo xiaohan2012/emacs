@@ -54,3 +54,6 @@ add-song.el
 
 # agent-shell session state
 agent-shell/
+
+# my-agent-shell-review local review files
+reviews/
