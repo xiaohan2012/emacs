@@ -1570,7 +1570,7 @@ useful commands:
     :init (global-origami-mode))
 
     ; (global-set-key (kbd "C-c c t") 'origami-toggle-node)
-    (global-set-key (kbd "C-c o t") 'origami-toggle-node)
+    (global-set-key (kbd "C-c o g") 'origami-toggle-node)
 #+end_src
 
 #+RESULTS:
@@ -4107,6 +4107,38 @@ Both prompt for a downloaded video or a YouTube URL.
     :load-path "~/code/sentence-by-sentence-shadowing"
     :commands (shadow-listen shadow-practice shadow-daily shadow-review shadow-daily-log shadow-listen-recommended shadow-phrases))
 #+end_src
+
+* agenda management and scheduling 
+** org-agenda
+#+begin_src emacs-lisp
+  (setq org-agenda-files '("~/docs/notes/work.org" "~/docs/notes/home.org" "~/docs/notes/chore.org" "~/docs/notes/career.org")
+        org-agenda-span 'week
+        org-agenda-skip-scheduled-if-done t)
+
+  (global-set-key (kbd "C-c o a") #'org-agenda)
+    
+#+end_src
+
+#+RESULTS:
+: org-agenda
+** org-capture
+
+#+begin_src emacs-lisp
+  (setq org-capture-templates
+        '(("w" "工作" entry (file+headline "~/docs/notes/work.org" "工作")
+           "* TODO %?\nSCHEDULED: %t")
+          ("h" "家庭" entry (file+headline "~/docs/notes/home.org" "家庭")
+           "* TODO %?\nSCHEDULED: %t")
+          ("m" "杂物" entry (file+headline "~/docs/notes/chore.org" "杂物")
+           "* TODO %?\nSCHEDULED: %t")
+          ("r" "研究" entry (file+headline "~/docs/notes/career.org" "研究")
+           "* TODO %?\nSCHEDULED: %t")))
+
+  (global-set-key (kbd "C-c o c") #'org-capture)  
+#+end_src
+
+#+RESULTS:
+: org-capture
 
 * final
 ** turn off electric-pair-mode
