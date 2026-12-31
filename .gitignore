@@ -57,3 +57,5 @@ agent-shell/
 
 # my-agent-shell-review local review files
 reviews/
+
+.pi/
