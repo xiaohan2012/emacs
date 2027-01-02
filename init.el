@@ -88,7 +88,6 @@
  '(markdown-command "pandoc")
  '(nrepl-message-colors
    '("#CC9393" "#DFAF8F" "#F0DFAF" "#7F9F7F" "#BFEBBF" "#93E0E3" "#94BFF3" "#DC8CC3"))
- '(org-agenda-files '("~/.emacs.d/config.org"))
  '(org-export-backends '(ascii beamer html latex md))
  '(org-fontify-done-headline nil)
  '(org-fontify-todo-headline nil)
